@@ -10,7 +10,7 @@ host smtp.gmail.com
 port 587
 user "{{ pass "isync/user" }}"
 password "{{ pass "isync/pass" }}"
-from Muhammad Abdullah Khabir
+from "{{ pass "isync/user" }}"
 
 account default: ak
 # vim:ft=msmtp
