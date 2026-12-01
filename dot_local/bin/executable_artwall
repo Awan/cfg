@@ -52,7 +52,7 @@ fi
 
 mkdir -p "$art_dir"
 
-user_agent='AIC-User-Agent: abdullah-wallpaper/1.0 (abdullah@abdullah.support)'
+user_agent='AIC-User-Agent: artwall/1.0'
 
 download_artwork() {
     page=1
@@ -75,7 +75,7 @@ download_artwork() {
                     --data-urlencode "page=$page" \
                     --data-urlencode 'limit=100' \
                     --data-urlencode 'fields=id,image_id' \
-                    'https://api.artic.edu/api/v1/artworks/search'
+                    'https://api.artic.edu/api/v1/artworks'
             )" || return 1
         fi
 
@@ -104,9 +104,11 @@ download_artwork() {
                 -H "$user_agent" \
                 "https://www.artic.edu/iiif/2/$image_id/full/843,/0/default.jpg" \
                 -o "$image"; then
+                printf '%s\n' "$image"
                 return 0
             fi
 
+            printf 'Artwall: image request failed for artwork %s.\n' "$artwork_id" >&2
             rm -f "$image"
         done
 
@@ -117,23 +119,26 @@ download_artwork() {
     done
 }
 
-download_artwork 2>/dev/null || true
+if artwork="$(download_artwork)"; then
+    :
+else
+    printf 'Artwall: could not download new artwork; selecting from local collection.\n' >&2
+    artwork="$(
+        find "$art_dir" -type f -name '*.jpg' -print |
+            while IFS= read -r image; do
+                filename="${image##*/}"
+                artwork_id="${filename%.jpg}"
 
-artwork="$(
-    find "$art_dir" -type f -name '*.jpg' -print |
-        while IFS= read -r image; do
-            filename="${image##*/}"
-            artwork_id="${filename%.jpg}"
+                if [ -f "$rejected_file" ] &&
+                    grep -Fqx "$artwork_id" "$rejected_file"; then
+                    continue
+                fi
 
-            if [ -f "$rejected_file" ] &&
-                grep -Fqx "$artwork_id" "$rejected_file"; then
-                continue
-            fi
-
-            printf '%s\n' "$image"
-        done |
-        shuf -n 1
-)"
+                printf '%s\n' "$image"
+            done |
+            shuf -n 1
+    )"
+fi
 
 [ -n "$artwork" ] || exit 1
 
