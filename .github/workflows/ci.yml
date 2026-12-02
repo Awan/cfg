@@ -111,7 +111,7 @@ jobs:
       - name: Validate encrypted age files
         run: |
           age-keygen -o /tmp/ci-age-key.txt
-          for file in dot_android/encrypted_adbkey.pub.age dot_android/encrypted_private_adbkey.age private_dot_config/pacman/encrypted_installed_packages.age; do
+          for file in dot_android/encrypted_adbkey.pub.age dot_android/encrypted_private_adbkey.age private_dot_config/pacman/encrypted_private_installed_packages.age; do
             if age --decrypt --identity /tmp/ci-age-key.txt "$file" >/dev/null 2>/tmp/age-error; then
               echo "Unexpected decryption success: $file"
               exit 1
