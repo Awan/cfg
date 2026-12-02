@@ -26,7 +26,7 @@ chezmoi:
     - vim -Nu NONE -n -es -c 'set rtp^=./dot_vim' -c 'source dot_vimrc' -c 'qa!'
     - |
       mkdir -p /tmp/chezmoi-ci/bin
-      printf '%s\n' '#!/bin/sh' '[ "$1" = "show" ] || exit 1' 'case "$2" in' 'isync/user) printf "%s\n" "ci-test@example.invalid" ;;' 'isync/pass) printf "%s\n" "ci-test-password" ;;' '*) exit 1 ;;' 'esac' > /tmp/chezmoi-ci/bin/passage
+      printf '%s\n' '#!/bin/sh' '[ "$1" = "show" ] || exit 1' 'case "$2" in' 'isync/user) printf "%s\n" "ci-test@example.invalid" ;;' 'isync/pass) printf "%s\n" "ci-test-password" ;;' 'wallhaven.cc/api) printf "%s\n" "ci-test-wallhaven-key" ;;' '*) exit 1 ;;' 'esac' > /tmp/chezmoi-ci/bin/passage
       chmod +x /tmp/chezmoi-ci/bin/passage
       printf '%s\n' '[pass]' 'command = "/tmp/chezmoi-ci/bin/passage"' > /tmp/chezmoi-ci/chezmoi.toml
       mkdir -p /tmp/chezmoi-home

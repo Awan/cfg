@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-git ls-files -z -- ':(glob)**/executable_*' ':(exclude)archive/**' |
+git ls-files -z -- ':(glob)**/executable_*' ':(glob)**/private_executable_*' ':(exclude)archive/**' |
 while IFS= read -r -d '' file; do
     case "$file" in
         private_dot_config/sxhkd/executable_sxhkdrc|*/private_dot_config/sxhkd/executable_sxhkdrc)

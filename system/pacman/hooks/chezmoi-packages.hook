@@ -1,9 +1,10 @@
 [Trigger]
 Operation = Install
+Operation = Upgrade
 Operation = Remove
 Type = Package
 Target = *
 
 [Action]
 When = PostTransaction
-Exec = /usr/bin/runuser -u ak -- /usr/bin/bash -c '/usr/bin/pacman -Qq > /home/ak/.config/pacman/installed_packages'
+Exec = /usr/bin/runuser -u ak -- /usr/bin/bash -c 'set -eu; umask 077; config_dir="$HOME/.config/pacman"; /usr/bin/mkdir -p "$config_dir"; tmp=$(/usr/bin/mktemp "$config_dir/.installed_packages.XXXXXX"); trap "rm -f -- \"$tmp\"" EXIT; /usr/bin/pacman -Qq > "$tmp"; if [ ! -f "$config_dir/installed_packages" ] || ! /usr/bin/cmp -s "$tmp" "$config_dir/installed_packages"; then /usr/bin/mv -f -- "$tmp" "$config_dir/installed_packages"; fi; if ! /usr/bin/chezmoi re-add "$config_dir/installed_packages"; then printf "%s\n" "pacman hook: chezmoi synchronization failed; it will retry after the next transaction." >&2; fi'

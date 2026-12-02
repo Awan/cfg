@@ -2,6 +2,75 @@
 
 # In the name of Allah, the most Gracious, the most Merciful.
 
+wallhaven_api_key="{{ pass "wallhaven.cc/api" }}"
+wallhaven_queries='
+nature
+landscape
+lake
+forest
+mountain
+ocean
+beach
+waterfall
+river
+sunset
+sunrise
+desert
+snow
+rain
+autumn
+flowers
+wildlife
+fog
+technology
+computer
+hardware
+motherboard
+circuit
+programming
+terminal
+workstation
+robot
+cyberpunk
+server
+futuristic
+space
+galaxy
+nebula
+planet
+moon
+stars
+astronomy
+universe
+earth
+solar system
+architecture
+city
+skyline
+building
+bridge
+interior
+urban
+street
+industrial
+skyscraper
+car
+automobile
+motorcycle
+aircraft
+train
+ship
+aviation
+animals
+cat
+dog
+bird
+wolf
+tiger
+horse
+eagle
+'
+
 art_dir="$HOME/pix/wall/collection/wallhaven"
 state_dir="${XDG_DATA_HOME:-$HOME/.local/share}/artwall"
 rejected_file="$state_dir/rejected"
@@ -16,6 +85,18 @@ if ! flock -n 9; then
     exit 0
 fi
 
+sync_rejected() {
+    if ! command -v chezmoi >/dev/null 2>&1; then
+        printf 'Artwall: chezmoi command not found; cannot synchronize rejection list.\n' >&2
+        return 1
+    fi
+
+    if ! chezmoi re-add "$rejected_file"; then
+        printf 'Artwall: failed to synchronize rejection list with chezmoi.\n' >&2
+        return 1
+    fi
+}
+
 reject_current() {
     [ -s "$current_file" ] || return 0
 
@@ -28,6 +109,7 @@ reject_current() {
 
     filename="${artwork##*/}"
     artwork_id="${filename%.*}"
+
     case "$artwork_id" in
         wallhaven-*) artwork_id="${artwork_id#wallhaven-}" ;;
     esac
@@ -36,8 +118,78 @@ reject_current() {
         printf '%s\n' "$artwork_id" >> "$rejected_file" || return 1
     fi
 
+    sync_rejected || return $?
+
     rm -f "$artwork" "$current_file"
     printf 'Rejected wallpaper: %s\n' "$artwork_id"
+}
+
+review_collection() {
+    if ! command -v pc >/dev/null 2>&1; then
+        printf 'Artwall: pc (sxiv gallery) command not found.\n' >&2
+        return 1
+    fi
+
+    selected="$(pc "$art_dir")" || {
+        printf 'Artwall: wallpaper review failed.\n' >&2
+        return 1
+    }
+
+    if [ -z "$selected" ]; then
+        printf 'Artwall: no wallpapers selected for rejection.\n'
+        return 0
+    fi
+
+    printf '%s\n' "$selected" |
+        while IFS= read -r image; do
+            [ -n "$image" ] || continue
+
+            case "$image" in
+                "$art_dir"/wallhaven-*) ;;
+                *)
+                    printf 'Artwall: skipping unexpected path: %s\n' "$image" >&2
+                    continue
+                    ;;
+            esac
+
+            [ -f "$image" ] || continue
+
+            filename="${image##*/}"
+
+            case "$filename" in
+                wallhaven-*.jpg|wallhaven-*.jpeg|wallhaven-*.png)
+                    ;;
+                *)
+                    printf 'Artwall: skipping unsupported filename: %s\n' "$filename" >&2
+                    continue
+                    ;;
+            esac
+
+            artwork_id="${filename#wallhaven-}"
+            artwork_id="${artwork_id%.*}"
+
+            case "$artwork_id" in
+                ''|*[![:alnum:]]*)
+                    printf 'Artwall: invalid wallpaper ID: %s\n' "$filename" >&2
+                    continue
+                    ;;
+            esac
+
+            if ! grep -Fqx "$artwork_id" "$rejected_file" 2>/dev/null; then
+                printf '%s\n' "$artwork_id" >> "$rejected_file" || exit 1
+            fi
+
+            if [ -s "$current_file" ] &&
+                [ "$(cat "$current_file")" = "$image" ]; then
+                rm -f "$current_file" || exit 1
+            fi
+
+            rm -f "$image" || exit 1
+
+            printf 'Rejected and removed wallpaper: %s\n' "$artwork_id"
+        done || return $?
+
+    sync_rejected || return $?
 }
 
 case "$query" in
@@ -45,33 +197,40 @@ case "$query" in
         reject_current || exit $?
         query=""
         ;;
+    --review)
+        review_collection || exit $?
+        exit 0
+        ;;
 esac
 
 user_agent='User-Agent: artwall/1.0 (wallhaven.cc API client)'
 
 download_wallpaper() {
-    if [ -n "$query" ]; then
-        response="$(
-            curl --globoff -G -fsS --connect-timeout 5 --max-time 20 \
-                -H "$user_agent" \
-                --data-urlencode 'categories=111' \
-                --data-urlencode 'purity=100' \
-                --data-urlencode 'sorting=random' \
-                --data-urlencode "atleast=${WALLHAVEN_MIN_RES:-1920x1080}" \
-                --data-urlencode "q=$query" \
-                'https://wallhaven.cc/api/v1/search'
-        )" || return 1
-    else
-        response="$(
-            curl --globoff -G -fsS --connect-timeout 5 --max-time 20 \
-                -H "$user_agent" \
-                --data-urlencode 'categories=111' \
-                --data-urlencode 'purity=100' \
-                --data-urlencode 'sorting=random' \
-                --data-urlencode "atleast=${WALLHAVEN_MIN_RES:-1920x1080}" \
-                'https://wallhaven.cc/api/v1/search'
-        )" || return 1
+    if [ -z "$query" ]; then
+        query="$(
+            printf '%s\n' "$wallhaven_queries" |
+                sed '/^[[:space:]]*$/d' |
+                shuf -n 1
+        )"
     fi
+
+    [ -n "$query" ] || {
+        printf 'Artwall: no search query available.\n' >&2
+        return 1
+    }
+
+    response="$(
+        printf 'header = "X-API-Key: %s"\n' "$wallhaven_api_key" |
+            curl --config - --globoff -G -fsS \
+                --connect-timeout 5 --max-time 20 \
+                -H "$user_agent" \
+                --data-urlencode 'categories=100' \
+                --data-urlencode 'purity=101' \
+                --data-urlencode 'sorting=random' \
+                --data-urlencode "atleast=${WALLHAVEN_MIN_RES:-1920x1080}" \
+                --data-urlencode "q=$query+photography" \
+                'https://wallhaven.cc/api/v1/search'
+    )" || return 1
 
     candidates="$(
         printf '%s\n' "$response" |
@@ -86,12 +245,14 @@ download_wallpaper() {
         case "$artwork_id" in
             ''|*[![:alnum:]]*) continue ;;
         esac
+
         case "$image_url" in
             https://w.wallhaven.cc/*) ;;
             *) continue ;;
         esac
 
         extension="${image_url##*.}"
+
         case "$extension" in
             jpg|png) ;;
             *) continue ;;
@@ -103,6 +264,7 @@ download_wallpaper() {
         fi
 
         image="$art_dir/wallhaven-$artwork_id.$extension"
+
         if [ -f "$image" ]; then
             printf '%s\n' "$image"
             return 0
@@ -124,6 +286,7 @@ if artwork="$(download_wallpaper)"; then
     :
 else
     printf 'Artwall: could not download a new wallpaper; selecting from local collection.\n' >&2
+
     artwork="$(
         find "$art_dir" -type f \( \
             -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o \
@@ -131,6 +294,7 @@ else
             while IFS= read -r image; do
                 filename="${image##*/}"
                 artwork_id="${filename%.*}"
+
                 case "$artwork_id" in
                     wallhaven-*) artwork_id="${artwork_id#wallhaven-}" ;;
                 esac
