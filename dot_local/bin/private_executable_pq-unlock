@@ -1,0 +1,14 @@
+#!/bin/sh
+# Unwrap the PQ identity into RAM (session cache). Prompts for the passphrase once.
+set -eu
+umask 077
+dir="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR not set}/age"
+cache="$dir/identity-pq.txt"
+wrapped="$HOME/.passage/identity-pq.age"
+[ -s "$cache" ] && exit 0
+mkdir -p "$dir"
+tmp="$(mktemp "$dir/.unlock.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+age -d -o "$tmp" "$wrapped"
+mv "$tmp" "$cache"
+trap - EXIT

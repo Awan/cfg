@@ -1,0 +1,3 @@
+#!/bin/sh
+# Manually clear the cached identity (optional; it also vanishes at final logout/reboot).
+rm -f "${XDG_RUNTIME_DIR:?}/age/identity-pq.txt"
