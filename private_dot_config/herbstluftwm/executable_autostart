@@ -149,6 +149,7 @@ hc rule windowtype~'_NET_WM_WINDOW_TYPE_(NOTIFICATION|DOCK|DESKTOP)' manage=off
 # Float utility windows that should not be tiled.
 hc rule class~'^(Thunar|Pavucontrol|Galculator|Gpick|feh|Sxiv|mpv|MPlayer)$' floating=on
 hc rule class~'^[Pp]inentry' floating=on
+hc rule class~'^scrcpy' floating=on
 # Workspace assignments (the workspace is not switched to).
 hc rule class=Google-chrome instance=google-chrome tag=2
 hc rule class=Opera tag=3
