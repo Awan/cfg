@@ -8,6 +8,19 @@ if (( $+commands[keychain] )) && [[ -f "$HOME/.ssh/id_ed25519" ]]; then
     eval "$(keychain add --eval --systemd --quiet id_ed25519)"
 fi
 
+# Unlock the post-quantum age identity (RAM cache in $XDG_RUNTIME_DIR) at local console
+# login, after the SSH key is unlocked and before X starts. Skipped for SSH logins.
+if [[ -o login && -t 0 && -z ${SSH_CONNECTION:-} && -n ${XDG_RUNTIME_DIR:-} && -x "$HOME/.local/bin/pq-unlock" ]]; then
+    if [[ ! -s "$XDG_RUNTIME_DIR/age/identity-pq.txt" ]]; then
+        for _pq_try in 1 2 3; do
+            "$HOME/.local/bin/pq-unlock" && break
+        done
+        unset _pq_try
+        [[ -s "$XDG_RUNTIME_DIR/age/identity-pq.txt" ]] ||
+            print -u2 'zprofile: PQ age identity is NOT unlocked (run: pq-unlock)'
+    fi
+fi
+
 # Remap Caps Lock to Escape on virtual-console logins.
 if [[ -o login && ${TTY:-} == /dev/tty<-> && -r "$HOME/.loadkeysrc" && $+commands[loadkeys] ]]; then
     if [[ $+commands[doas] ]]; then
