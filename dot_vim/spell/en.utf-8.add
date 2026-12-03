@@ -136,3 +136,5 @@ noatime
 cmdline
 scrcpy
 Wallhaven
+noclobber
+zoxide

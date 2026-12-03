@@ -18,8 +18,8 @@ typeset -g ZOXIDE_VERSION_CACHE="$ZOXIDE_CACHE_DIR/zoxide-version"
 if [[ ! -f $ZOXIDE_INIT_CACHE ]] ||
    [[ "$(zoxide --version 2>/dev/null)" != "$(cat "$ZOXIDE_VERSION_CACHE" 2>/dev/null)" ]]; then
     mkdir -p "$ZOXIDE_CACHE_DIR"
-    zoxide init zsh > "$ZOXIDE_INIT_CACHE" 2>/dev/null
-    zoxide --version > "$ZOXIDE_VERSION_CACHE" 2>/dev/null
+    zoxide init zsh >| "$ZOXIDE_INIT_CACHE" 2>/dev/null
+    zoxide --version >| "$ZOXIDE_VERSION_CACHE" 2>/dev/null
 fi
 
 source "$ZOXIDE_INIT_CACHE"
