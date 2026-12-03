@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 
+import fcntl
 import json
+import os
 import subprocess
 import sys
 from urllib.error import URLError
@@ -28,16 +30,51 @@ def run_command(arguments, timeout):
         raise RuntimeError(f"{arguments[0]} failed: {error}") from error
 
 
-def count_repository_updates():
+def compare_versions(package, installed, available):
+    result = run_command(["vercmp", installed, available], timeout=5)
+    if result.returncode != 0:
+        message = result.stderr.strip() or f"exit status {result.returncode}"
+        raise RuntimeError(f"vercmp failed for {package}: {message}")
+
+    try:
+        return int(result.stdout.strip())
+    except ValueError as error:
+        raise RuntimeError(
+            f"vercmp returned an invalid result for {package}"
+        ) from error
+
+
+def get_repository_updates():
     result = run_command(["checkupdates", "--nocolor"], timeout=180)
+
     if result.returncode not in (0, 2):
         message = result.stderr.strip() or f"exit status {result.returncode}"
         raise RuntimeError(f"checkupdates failed: {message}")
-    return sum(bool(line.strip()) for line in result.stdout.splitlines())
+
+    updates = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+
+        fields = line.split()
+        if len(fields) != 4 or fields[2] != "->":
+            raise RuntimeError(
+                f"checkupdates returned an invalid package record: {line}"
+            )
+
+        name, installed, _, available = fields
+        updates.append((name, installed, available))
+
+    return sorted(updates)
+
+
+def count_repository_updates():
+    return len(get_repository_updates())
 
 
 def get_foreign_packages():
     result = run_command(["pacman", "-Qm"], timeout=20)
+
     if result.returncode != 0:
         message = result.stderr.strip() or f"exit status {result.returncode}"
         raise RuntimeError(f"pacman -Qm failed: {message}")
@@ -48,19 +85,23 @@ def get_foreign_packages():
         if len(fields) != 2:
             raise RuntimeError("pacman -Qm returned an invalid package list")
         packages[fields[0]] = fields[1]
+
     return packages
 
 
 def get_aur_versions(package_names):
     versions = {}
+
     for start in range(0, len(package_names), AUR_BATCH_SIZE):
         batch = package_names[start : start + AUR_BATCH_SIZE]
         query = [("type", "info")]
         query.extend(("arg[]", name) for name in batch)
+
         request = Request(
             f"{AUR_RPC_URL}?{urlencode(query)}",
             headers={"User-Agent": "desktop-status-update-checker/1.0"},
         )
+
         try:
             with urlopen(request, timeout=20) as response:
                 data = json.load(response)
@@ -78,51 +119,53 @@ def get_aur_versions(package_names):
             or not isinstance(data.get("results"), list)
         ):
             raise RuntimeError("AUR RPC returned an invalid response")
+
         for package in data["results"]:
             if not isinstance(package, dict):
                 raise RuntimeError("AUR RPC returned an invalid package record")
+
             name = package.get("Name")
             version = package.get("Version")
+
             if isinstance(name, str) and isinstance(version, str):
                 versions[name] = version
+
     return versions
 
 
-def count_aur_updates():
+def get_aur_updates():
     installed = get_foreign_packages()
     if not installed:
-        return 0
+        return []
 
     available = get_aur_versions(list(installed))
-    count = 0
+    updates = []
+
     for name, installed_version in installed.items():
         available_version = available.get(name)
+
         if available_version is None:
             continue
-        result = run_command(
-            ["vercmp", installed_version, available_version], timeout=5
-        )
-        if result.returncode != 0:
-            message = result.stderr.strip() or f"exit status {result.returncode}"
-            raise RuntimeError(f"vercmp failed for {name}: {message}")
-        try:
-            comparison = int(result.stdout.strip())
-        except ValueError as error:
-            raise RuntimeError(
-                f"vercmp returned an invalid result for {name}"
-            ) from error
-        if comparison < 0:
-            count += 1
-    return count
+
+        if compare_versions(name, installed_version, available_version) < 0:
+            updates.append((name, installed_version, available_version))
+
+    return sorted(updates)
 
 
-def count_chrome_updates():
+def count_aur_updates():
+    return len(get_aur_updates())
+
+
+def get_chrome_update():
     installed = run_command(
         ["pacman", "-Q", "google-chrome-stable"], timeout=20
     )
+
     if installed.returncode != 0:
         if "was not found" in installed.stderr:
-            return 0
+            return None
+
         message = installed.stderr.strip() or f"exit status {installed.returncode}"
         raise RuntimeError(f"pacman -Q google-chrome-stable failed: {message}")
 
@@ -134,6 +177,7 @@ def count_chrome_updates():
         CHROME_PACKAGES_URL,
         headers={"User-Agent": "desktop-status-update-checker/1.0"},
     )
+
     try:
         with urlopen(request, timeout=20) as response:
             package_index = response.read().decode("utf-8")
@@ -142,41 +186,138 @@ def count_chrome_updates():
         TimeoutError,
         UnicodeDecodeError,
     ) as error:
-        raise RuntimeError(f"Chrome release information request failed: {error}") from error
+        raise RuntimeError(
+            f"Chrome release information request failed: {error}"
+        ) from error
 
     latest = None
+
     for stanza in package_index.split("\n\n"):
         package_name = None
         version = None
+
         for line in stanza.splitlines():
             if line.startswith("Package: "):
                 package_name = line.removeprefix("Package: ").strip()
             elif line.startswith("Version: "):
                 version = line.removeprefix("Version: ").strip()
+
         if package_name == "google-chrome-stable":
             latest = version
             break
+
     if not latest:
         raise RuntimeError(
             "Chrome release information has no google-chrome-stable version"
         )
 
-    comparison = run_command(
-        ["vercmp", fields[1], latest], timeout=5
+    if compare_versions("google-chrome-stable", fields[1], latest) < 0:
+        return ("google-chrome-stable", fields[1], latest)
+
+    return None
+
+
+def count_chrome_updates():
+    return int(get_chrome_update() is not None)
+
+
+def get_chrome_updates():
+    update = get_chrome_update()
+    return [] if update is None else [update]
+
+
+def print_report_section(title, updates=None, error=None):
+    print(title)
+    print("=" * len(title))
+
+    if error is not None:
+        print(f"  ERROR: {error}")
+    elif not updates:
+        print("  No updates available.")
+    else:
+        name_width = max(len("Package"), max(len(item[0]) for item in updates))
+
+        print(
+            f"  {'Package':<{name_width}}  "
+            f"{'Installed':<28}  Available"
+        )
+
+        for name, installed, available in updates:
+            print(
+                f"  {name:<{name_width}}  "
+                f"{installed:<28}  {available}"
+            )
+
+    print()
+
+
+def report_updates():
+    print("Checking installed packages for available updates...\n", flush=True)
+
+    checks = (
+        ("Arch repository updates", get_repository_updates),
+        ("AUR updates", get_aur_updates),
+        ("Google Chrome updates", get_chrome_updates),
     )
-    if comparison.returncode != 0:
-        message = comparison.stderr.strip() or f"exit status {comparison.returncode}"
-        raise RuntimeError(f"vercmp failed for google-chrome-stable: {message}")
-    try:
-        return int(comparison.stdout.strip()) < 0
-    except ValueError as error:
-        raise RuntimeError(
-            "vercmp returned an invalid result for google-chrome-stable"
-        ) from error
 
-
-def main():
+    results = {}
     failures = 0
+
+    for label, check in checks:
+        try:
+            updates = check()
+        except RuntimeError as error:
+            print_report_section(label, error=str(error))
+            failures += 1
+        else:
+            results[label] = len(updates)
+            print_report_section(label, updates=updates)
+
+    print("Summary")
+    print("=======")
+
+    for label in (
+        "Arch repository updates",
+        "AUR updates",
+        "Google Chrome updates",
+    ):
+        count = results.get(label)
+        value = "check failed" if count is None else str(count)
+        print(f"  {label}: {value}")
+
+    if failures:
+        print("\nOne or more update sources could not be checked.")
+
+    return int(failures > 0)
+
+
+def acquire_update_lock():
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+
+    if runtime_dir:
+        lock_dir = runtime_dir
+    else:
+        lock_dir = os.path.join(os.path.expanduser("~"), ".cache")
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+
+    lock_path = os.path.join(lock_dir, "desktop-updates.lock")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except OSError:
+        os.close(descriptor)
+        raise
+
+    return descriptor
+
+
+def main(report=False):
+    if report:
+        return report_updates()
+
+    failures = 0
+
     for label, count_updates in (
         ("aur", count_aur_updates),
         ("chrome", count_chrome_updates),
@@ -194,5 +335,33 @@ def main():
     return int(failures == 2)
 
 
+def cli():
+    arguments = sys.argv[1:]
+
+    if arguments not in ([], ["--report"]):
+        print(
+            f"Usage: {sys.argv[0]} [--report]",
+            file=sys.stderr,
+        )
+        return 2
+
+    report = arguments == ["--report"]
+
+    if report:
+        print("Waiting for any active update check to finish...", flush=True)
+
+    try:
+        lock_descriptor = acquire_update_lock()
+    except OSError as error:
+        print(f"desktop-updates: unable to acquire update lock: {error}",
+            file=sys.stderr)
+        return 1
+
+    try:
+        return main(report)
+    finally:
+        os.close(lock_descriptor)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

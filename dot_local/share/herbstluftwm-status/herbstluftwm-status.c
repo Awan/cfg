@@ -87,6 +87,10 @@ struct module_hit {
 static pthread_mutex_t music_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t wifi_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t updates_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t updates_wait_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t updates_condition = PTHREAD_COND_INITIALIZER;
+static bool updates_refresh_requested;
+static pid_t update_report_child = -1;
 static struct music_snapshot music;
 static struct audio_snapshot audio = {
     .icon = "",
@@ -151,6 +155,7 @@ static void copy_string(char *destination, size_t size, const char *source);
 static void print_status(void);
 static void draw_bar(const char *status);
 static void draw_status(int x, const char *status);
+static void request_updates_refresh(void);
 
 static void
 notify_status_change(void)
@@ -383,6 +388,15 @@ run_update_check(void)
         WEXITSTATUS(child_status) == 0;
 }
 
+static void
+request_updates_refresh(void)
+{
+    pthread_mutex_lock(&updates_wait_mutex);
+    updates_refresh_requested = true;
+    pthread_cond_signal(&updates_condition);
+    pthread_mutex_unlock(&updates_wait_mutex);
+}
+
 static void *
 updates_worker(void *unused)
 {
@@ -390,43 +404,48 @@ updates_worker(void *unused)
 
     while (!atomic_load_explicit(&stopping, memory_order_relaxed)) {
         struct timespec next_check;
+        int error;
 
         (void)run_update_check();
 
+        if (atomic_load_explicit(&stopping, memory_order_relaxed))
+            break;
+
         if (clock_gettime(CLOCK_REALTIME, &next_check) < 0) {
-            perror("herbstluftwm-status: read clock for next update check");
+            perror("herbstluftwm-status: read clock for next update");
             return NULL;
         }
-        next_check.tv_sec += UPDATE_REFRESH_SECONDS;
-        while (!atomic_load_explicit(&stopping, memory_order_relaxed)) {
-            struct timespec now;
-            struct timespec wake;
-            int error;
 
-            if (clock_gettime(CLOCK_REALTIME, &now) < 0) {
-                perror("herbstluftwm-status: read clock while waiting for updates");
-                return NULL;
-            }
-            if (now.tv_sec > next_check.tv_sec ||
-                (now.tv_sec == next_check.tv_sec &&
-                    now.tv_nsec >= next_check.tv_nsec))
+        next_check.tv_sec += UPDATE_REFRESH_SECONDS;
+
+        error = pthread_mutex_lock(&updates_wait_mutex);
+        if (error != 0) {
+            fprintf(stderr, "herbstluftwm-status: lock update worker: %s\n",
+                strerror(error));
+            return NULL;
+        }
+
+        while (!atomic_load_explicit(&stopping, memory_order_relaxed) &&
+            !updates_refresh_requested) {
+            error = pthread_cond_timedwait(&updates_condition,
+                &updates_wait_mutex, &next_check);
+
+            if (error == ETIMEDOUT)
                 break;
 
-            wake = now;
-            wake.tv_sec += 5;
-            if (wake.tv_sec > next_check.tv_sec ||
-                (wake.tv_sec == next_check.tv_sec &&
-                    wake.tv_nsec > next_check.tv_nsec))
-                wake = next_check;
-            error = clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &wake, NULL);
-            if (error != 0 && error != EINTR) {
+            if (error != 0) {
                 fprintf(stderr,
-                    "herbstluftwm-status: wait for next update check: %s\n",
+                    "herbstluftwm-status: wait for update refresh: %s\n",
                     strerror(error));
+                pthread_mutex_unlock(&updates_wait_mutex);
                 return NULL;
             }
         }
+
+        updates_refresh_requested = false;
+        pthread_mutex_unlock(&updates_wait_mutex);
     }
+
     return NULL;
 }
 
@@ -1793,10 +1812,18 @@ reap_action_children(void)
 
         if (action_children[i] <= 0)
             continue;
+
         result = waitpid(action_children[i], &status, WNOHANG);
+
         if (result == action_children[i] ||
-            (result < 0 && errno == ECHILD))
+            (result < 0 && errno == ECHILD)) {
+            if (action_children[i] == update_report_child) {
+                update_report_child = -1;
+                request_updates_refresh();
+            }
+
             action_children[i] = 0;
+        }
     }
 }
 
@@ -1829,31 +1856,46 @@ run_click_command(char *const arguments[])
 }
 
 static bool
-launch_click_application(char *const arguments[])
+launch_click_application_tracked(char *const arguments[], pid_t *tracked_child)
 {
     pid_t child;
     int error;
     size_t slot;
 
     reap_action_children();
+
     for (slot = 0; slot < sizeof(action_children) /
             sizeof(action_children[0]); ++slot) {
         if (action_children[slot] == 0)
             break;
     }
+
     if (slot == sizeof(action_children) / sizeof(action_children[0])) {
         fprintf(stderr, "herbstluftwm-status: too many open module applications\n");
         return false;
     }
+
     error = posix_spawnp(&child, arguments[0], NULL, NULL,
         arguments, environ);
+
     if (error != 0) {
         fprintf(stderr, "herbstluftwm-status: launch %s: %s\n",
             arguments[0], strerror(error));
         return false;
     }
+
     action_children[slot] = child;
+
+    if (tracked_child != NULL)
+        *tracked_child = child;
+
     return true;
+}
+
+static bool
+launch_click_application(char *const arguments[])
+{
+    return launch_click_application_tracked(arguments, NULL);
 }
 
 static bool
@@ -1923,8 +1965,7 @@ handle_module_click(enum module_action action, unsigned button)
     char *music_stop[] = {"mpc", "stop", NULL};
     char *mail[] = {"alacritty", "-e", "mutt", NULL};
     char *updates[] = {
-        "alacritty", "-e", "sh", "-c",
-        "checkupdates; printf '\\nPress Enter to close...'; read -r", NULL,
+        "alacritty", "--hold", "-e", "desktop-updates", "--report", NULL,
     };
     char *system_monitor[] = {"alacritty", "-e", "htop", NULL};
     char notification[96];
@@ -1973,8 +2014,9 @@ handle_module_click(enum module_action action, unsigned button)
             (void)launch_click_application(mail);
         break;
     case MODULE_ACTION_UPDATES:
-        if (button == Button1)
-            (void)launch_click_application(updates);
+        if (button == Button1 && update_report_child <= 0)
+            (void)launch_click_application_tracked(
+                updates, &update_report_child);
         break;
     case MODULE_ACTION_SYSTEM:
         if (button == Button1)
@@ -2553,6 +2595,11 @@ main(void)
     result = pa_mainloop_run(pulse_mainloop, NULL);
 
     atomic_store_explicit(&stopping, true, memory_order_relaxed);
+
+    pthread_mutex_lock(&updates_wait_mutex);
+    pthread_cond_broadcast(&updates_condition);
+    pthread_mutex_unlock(&updates_wait_mutex);
+
     if (updates_thread_started)
         pthread_join(updates_thread_id, NULL);
     mainloop_api->time_free(tick_event);
