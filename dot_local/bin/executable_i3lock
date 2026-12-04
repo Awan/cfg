@@ -18,7 +18,7 @@ In the name of Allah, the most Gracious, the most Merciful.
 # i3lock accepts raw RGB data; resize and crop artwork to the display resolution
 
 
-walls_dir="$HOME/pix/wall/art"
+walls_dir="$HOME/pix/wall/collection/wallhaven"
 
 # Check if wallpapers directory exists and isn't empty
 
