@@ -17,4 +17,7 @@ fi
 typeset -U path
 path=("$HOME/.local/bin" $path)
 
+export AGE_PQC_REQUIRED=ALLOW_ONLY_DECRYPT
+export AGE_PQC_WARNINGS=VERBOSE
+
 # vim: set ft=zsh :
