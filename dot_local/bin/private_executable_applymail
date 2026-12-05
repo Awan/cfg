@@ -9,7 +9,7 @@
 #   applymail --check         test dependencies and decryption only
 #
 # Template format: line 1 "Subject: ...", line 2 empty, then the body.
-# Placeholders: {{COMPANY}} and {{ROLE}}. Mutt adds your signature itself.
+# Placeholder: {{ROLE}}. Mutt adds your signature itself.
 # Files live in the passage store and are encrypted to post-quantum keys only.
 
 set -eu
@@ -98,7 +98,7 @@ valid_template() {
          NR > 2 && NF { body = 1 }
          {
              s = $0
-             gsub(/\{\{(COMPANY|ROLE)\}\}/, "", s)
+             gsub(/\{\{ROLE\}\}/, "", s)
              if (index(s, "{{") || index(s, "}}")) bad = 1
          }
          END { exit (bad || !body) }' "$1"
@@ -134,7 +134,7 @@ edit_loop() { # plaintext-file
     while :; do
         safe_vim "$1" || die "Vim exited with an error; template unchanged"
         if ! valid_template "$1"; then
-            echo "Invalid: need 'Subject: ...', an empty line, a body, and only {{COMPANY}}/{{ROLE}}." >&2
+            echo "Invalid: need 'Subject: ...', an empty line, a body, and only the {{ROLE}} placeholder." >&2
         elif encrypt "$1" "$TEMPLATE"; then
             echo "Template encrypted: $TEMPLATE"
             git_hint
@@ -156,11 +156,11 @@ cmd_init() {
     make_data_dir
     make_work
     cat >"$work/template.txt" <<'EOF'
-Subject: Application for {{ROLE}} at {{COMPANY}}
+Subject: {{ROLE}}
 
 Dear Hiring Team,
 
-I am writing to apply for the {{ROLE}} position at {{COMPANY}}.
+I am writing to apply for the {{ROLE}} position.
 
 [Replace this line with your experience summary and contact number.]
 
@@ -229,7 +229,7 @@ valid_field() {
 
 # Literal substitution: characters such as & / \ in names are safe.
 render() { # template-file
-    COMPANY=$company ROLE=$role awk '
+    ROLE=$role awk '
         function fill(s, key, val,    out, i) {
             out = ""
             while ((i = index(s, key))) {
@@ -238,7 +238,7 @@ render() { # template-file
             }
             return out s
         }
-        { print fill(fill($0, "{{COMPANY}}", ENVIRON["COMPANY"]), "{{ROLE}}", ENVIRON["ROLE"]) }
+        { print fill($0, "{{ROLE}}", ENVIRON["ROLE"]) }
     ' "$1"
 }
 
@@ -251,8 +251,6 @@ cmd_compose() { # [recipient]
     to=${1:-}
     if [ -z "$to" ]; then ask "Recipient email"; to=$REPLY; fi
     valid_email "$to" || die "invalid email address (exactly one address expected)"
-    ask "Company name"; company=$REPLY
-    valid_field "$company" || die "company name is required"
     ask "Job title"; role=$REPLY
     valid_field "$role" || die "job title is required"
 
