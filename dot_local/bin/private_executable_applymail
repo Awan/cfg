@@ -1,0 +1,324 @@
+#!/bin/sh
+# applymail: compose a job application in Mutt from an age-encrypted template.
+# It never sends anything. Sending is always your own keypress in Mutt.
+#
+#   applymail [recipient]     compose in a new Alacritty window
+#   applymail --init          create the encrypted template (never overwrites)
+#   applymail --edit          edit the template in Vim and re-encrypt it
+#   applymail --resume FILE   encrypt a PDF as the resume (add or replace)
+#   applymail --check         test dependencies and decryption only
+#
+# Template format: line 1 "Subject: ...", line 2 empty, then the body.
+# Placeholders: {{COMPANY}} and {{ROLE}}. Mutt adds your signature itself.
+# Files live in the passage store and are encrypted to post-quantum keys only.
+
+set -eu
+umask 077
+
+STORE=${PASSAGE_DIR:-$HOME/.passage/store}
+DATA=${APPLYMAIL_DIR:-$STORE/applymail}
+TEMPLATE=$DATA/template.age
+RESUME=$DATA/resume.pdf.age
+IDENTITY=${APPLYMAIL_IDENTITY:-${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}}
+RECIPIENTS=${APPLYMAIL_RECIPIENTS:-${PASSAGE_RECIPIENTS_FILE:-$STORE/.age-recipients}}
+ATTACH_NAME=${APPLYMAIL_ATTACH_NAME:-Abdullah_Khabir_Resume.pdf}
+
+# age 1.4.0 and later refuses classical keys with this; older versions ignore it.
+export AGE_PQC_REQUIRED=YES
+
+work=
+partial=
+
+die() { printf 'applymail: %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+    if [ -n "$work" ]; then rm -rf -- "$work"; fi
+    if [ -n "$partial" ]; then rm -f -- "$partial"; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+need() {
+    for c in "$@"; do
+        command -v "$c" >/dev/null 2>&1 || die "missing dependency: $c"
+    done
+}
+
+# Private scratch directory on a RAM-backed filesystem (swap can still page it).
+make_work() {
+    for base in "${XDG_RUNTIME_DIR:-}" /dev/shm; do
+        [ -n "$base" ] && [ -d "$base" ] && [ -w "$base" ] || continue
+        case $(stat -f -c %T "$base") in
+            tmpfs|ramfs) ;;
+            *) continue ;;
+        esac
+        work=$(mktemp -d "$base/applymail.XXXXXX") || die "cannot create temporary directory"
+        return 0
+    done
+    die "no writable RAM-backed directory (XDG_RUNTIME_DIR or /dev/shm)"
+}
+
+# If the session cache is locked, let your pq-unlock script ask for the passphrase.
+ensure_identity() {
+    if [ ! -r "$IDENTITY" ] ||
+       [ ! -s "${XDG_RUNTIME_DIR:-/nonexistent}/age/identity-pq.txt" ]; then
+        if [ -t 0 ] && command -v pq-unlock >/dev/null 2>&1; then
+            pq-unlock || die "could not unlock the age identity"
+        fi
+    fi
+    [ -r "$IDENTITY" ] || die "age identity not readable (run: pq-unlock)"
+}
+
+decrypt() { # encrypted-file output-file
+    [ -r "$1" ] || die "missing $1 (see: applymail --help)"
+    ensure_identity
+    age -d -i "$IDENTITY" -o "$2" "$1" || die "decryption failed (try: pq-lock; pq-unlock)"
+}
+
+# Refuse to encrypt unless every recipient is post-quantum.
+require_pq() {
+    [ -r "$RECIPIENTS" ] || die "recipients file not readable: $RECIPIENTS"
+    awk '/^[[:space:]]*(#|$)/ { next }
+         /^age1(pq|tagpq)1/ { good++; next }
+         { bad = 1 }
+         END { exit (bad || !good) }' "$RECIPIENTS" ||
+        die "recipients file must contain only post-quantum keys: $RECIPIENTS"
+}
+
+# Vim without swap, backup, undo or viminfo files.
+safe_vim() {
+    vim -n -i NONE -c 'set nobackup nowritebackup noundofile' -- "$1"
+}
+
+valid_template() {
+    awk 'NR == 1 && !/^Subject: ./ { bad = 1 }
+         NR == 2 && $0 != "" { bad = 1 }
+         NR > 2 && NF { body = 1 }
+         {
+             s = $0
+             gsub(/\{\{(COMPANY|ROLE)\}\}/, "", s)
+             if (index(s, "{{") || index(s, "}}")) bad = 1
+         }
+         END { exit (bad || !body) }' "$1"
+}
+
+# Encrypt to a sibling file, prove it decrypts, then replace atomically.
+encrypt() { # plaintext-file encrypted-file
+    require_pq
+    ensure_identity
+    partial=$2.new.$$
+    if age -e -R "$RECIPIENTS" -o "$partial" "$1" &&
+       age -d -i "$IDENTITY" "$partial" | cmp -s - "$1" &&
+       mv -f -- "$partial" "$2"; then
+        partial=
+        return 0
+    fi
+    rm -f -- "$partial"
+    partial=
+    return 1
+}
+
+make_data_dir() {
+    [ -d "$STORE" ] || die "passage store not found: $STORE"
+    mkdir -p -- "$DATA"
+    chmod 700 -- "$DATA"
+}
+
+git_hint() {
+    echo "Not committed. Review with: passage git status"
+}
+
+edit_loop() { # plaintext-file
+    while :; do
+        safe_vim "$1" || die "Vim exited with an error; template unchanged"
+        if ! valid_template "$1"; then
+            echo "Invalid: need 'Subject: ...', an empty line, a body, and only {{COMPANY}}/{{ROLE}}." >&2
+        elif encrypt "$1" "$TEMPLATE"; then
+            echo "Template encrypted: $TEMPLATE"
+            git_hint
+            return 0
+        else
+            echo "Encryption or verification failed; the old template is untouched." >&2
+        fi
+        printf 'Edit again? [Y/n] ' >&2
+        read -r a || a=n
+        case $a in [Nn]*) die "changes discarded" ;; esac
+    done
+}
+
+cmd_init() {
+    need age vim awk cmp mktemp stat
+    [ ! -e "$TEMPLATE" ] || die "template already exists; use: applymail --edit"
+    require_pq
+    ensure_identity
+    make_data_dir
+    make_work
+    cat >"$work/template.txt" <<'EOF'
+Subject: Application for {{ROLE}} at {{COMPANY}}
+
+Dear Hiring Team,
+
+I am writing to apply for the {{ROLE}} position at {{COMPANY}}.
+
+[Replace this line with your experience summary and contact number.]
+
+My resume is attached.
+EOF
+    edit_loop "$work/template.txt"
+}
+
+cmd_edit() {
+    need age vim awk cmp mktemp stat
+    make_work
+    decrypt "$TEMPLATE" "$work/template.txt"
+    edit_loop "$work/template.txt"
+}
+
+is_pdf() { [ -s "$1" ] && [ "$(head -c 5 -- "$1")" = '%PDF-' ]; }
+
+cmd_resume() { # pdf-file
+    need age awk cmp head
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read that file"; fi
+    is_pdf "$1" || die "that file is not a PDF"
+    require_pq
+    make_data_dir
+    encrypt "$1" "$RESUME" || die "encryption or verification failed; nothing replaced"
+    echo "Resume encrypted: $RESUME"
+    echo "The original file was left where it is."
+    git_hint
+}
+
+# Decrypt and validate both files into the scratch directory.
+prepare() {
+    case $ATTACH_NAME in ''|*/*|.*) die "invalid attachment name" ;; esac
+    make_work
+    decrypt "$TEMPLATE" "$work/template.txt"
+    valid_template "$work/template.txt" || die "template format is invalid; run: applymail --edit"
+    if grep -q '^\[' "$work/template.txt"; then
+        die "template still has [bracketed] starter text; run: applymail --edit"
+    fi
+    mkdir "$work/attach"
+    decrypt "$RESUME" "$work/attach/$ATTACH_NAME"
+    is_pdf "$work/attach/$ATTACH_NAME" || die "decrypted resume is not a PDF"
+}
+
+cmd_check() {
+    need age mutt alacritty vim setsid awk cmp mktemp stat head
+    require_pq
+    prepare
+    echo "OK: dependencies, recipients, template and resume. Nothing was composed or sent."
+}
+
+ask() { # prompt; sets REPLY
+    printf '%s: ' "$1" >&2
+    IFS= read -r REPLY || die "cancelled"
+}
+
+valid_email() {
+    case $1 in *[[:space:]]*|*,*|*\;*) return 1 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C grep -Eqx \
+        '[A-Za-z0-9_][A-Za-z0-9._%+-]*@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}'
+}
+
+valid_field() {
+    case $1 in ''|*[[:cntrl:]]*|*'{{'*|*'}}'*) return 1 ;; esac
+    case $1 in *[![:space:]]*) return 0 ;; *) return 1 ;; esac
+}
+
+# Literal substitution: characters such as & / \ in names are safe.
+render() { # template-file
+    COMPANY=$company ROLE=$role awk '
+        function fill(s, key, val,    out, i) {
+            out = ""
+            while ((i = index(s, key))) {
+                out = out substr(s, 1, i - 1) val
+                s = substr(s, i + length(key))
+            }
+            return out s
+        }
+        { print fill(fill($0, "{{COMPANY}}", ENVIRON["COMPANY"]), "{{ROLE}}", ENVIRON["ROLE"]) }
+    ' "$1"
+}
+
+cmd_compose() { # [recipient]
+    need age mutt alacritty vim setsid awk cmp mktemp stat head
+    [ -r "$TEMPLATE" ] || die "no template yet; run: applymail --init"
+    [ -r "$RESUME" ] || die "no encrypted resume yet; run: applymail --resume FILE"
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || die "no graphical session for Alacritty"
+
+    to=${1:-}
+    if [ -z "$to" ]; then ask "Recipient email"; to=$REPLY; fi
+    valid_email "$to" || die "invalid email address (exactly one address expected)"
+    ask "Company name"; company=$REPLY
+    valid_field "$company" || die "company name is required"
+    ask "Job title"; role=$REPLY
+    valid_field "$role" || die "job title is required"
+
+    prepare
+    render "$work/template.txt" >"$work/message"
+    sed -n '1s/^Subject: //p' "$work/message" >"$work/subject"
+    sed '1,2d' "$work/message" >"$work/body"
+    printf '%s\n' "$to" >"$work/to"
+    rm -f -- "$work/template.txt" "$work/message"
+
+    self=$(command -v -- "$0") || die "cannot locate myself"
+    self=$(readlink -f -- "$self")
+    setsid alacritty --title applymail -e "$self" --window "$work" >"$work/terminal.log" 2>&1 &
+    pid=$!
+
+    # Wait until the new window takes ownership of the scratch directory.
+    n=0
+    while [ ! -e "$work/started" ] && [ -d "$work" ]; do
+        n=$((n + 1))
+        if [ "$n" -gt 100 ] || { ! kill -0 "$pid" 2>/dev/null && [ ! -e "$work/started" ]; }; then
+            kill "$pid" 2>/dev/null || :
+            [ ! -s "$work/terminal.log" ] || tail -n 5 "$work/terminal.log" >&2
+            die "Alacritty failed to start Mutt"
+        fi
+        sleep 0.1
+    done
+    work= # the window now cleans up
+    echo "Mutt opened in a new window. Nothing is sent unless you send it there."
+}
+
+# Runs inside the Alacritty window.
+cmd_window() { # scratch-directory
+    case $1 in */applymail.??????) ;; *) die "invalid internal call" ;; esac
+    [ -d "$1" ] && [ -O "$1" ] && [ -r "$1/body" ] || die "invalid internal call"
+    # Without a terminal Mutt switches to batch mode, which SENDS. Refuse.
+    [ -t 0 ] && [ -t 1 ] || die "refusing to run Mutt without a terminal"
+    work=$1
+    set -- "$work"/attach/*
+    [ -f "$1" ] || die "resume missing from scratch directory"
+    attachment=$1
+    : >"$work/started"
+    IFS= read -r to <"$work/to"
+    IFS= read -r subject <"$work/subject"
+
+    # These settings apply to this run only. Your muttrc is not changed.
+    status=0
+    mutt -e "set tmpdir=\"$work\"" \
+         -e "set editor=\"vim -n -i NONE -c 'set textwidth=0 nobackup nowritebackup noundofile'\"" \
+         -e "set abort_unmodified=no" \
+         -s "$subject" -i "$work/body" -a "$attachment" -- "$to" || status=$?
+    if [ "$status" -ne 0 ]; then
+        cleanup # remove plaintext before waiting for a keypress
+        work=
+        printf '\napplymail: Mutt exited with status %s (expected if you aborted). Press Enter to close.\n' "$status" >&2
+        read -r _ || :
+    fi
+    exit "$status"
+}
+
+case ${1:-} in
+    --init)   cmd_init ;;
+    --edit)   cmd_edit ;;
+    --check)  cmd_check ;;
+    --resume) [ $# -eq 2 ] || die "usage: applymail --resume FILE"; cmd_resume "$2" ;;
+    --window) [ $# -eq 2 ] || die "invalid internal call"; cmd_window "$2" ;;
+    -h|--help) sed -n '2,14s/^# \{0,1\}//p' "$0" ;;
+    -*)       die "unknown option (try --help)" ;;
+    *)        [ $# -le 1 ] || die "at most one recipient"; cmd_compose "${1:-}" ;;
+esac
