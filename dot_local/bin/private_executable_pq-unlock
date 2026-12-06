@@ -9,6 +9,7 @@ wrapped="$HOME/.passage/identity-pq.age"
 mkdir -p "$dir"
 tmp="$(mktemp "$dir/.unlock.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
+printf '%s\n' 'pq-unlock: decrypting the PQ age identity; enter its passphrase below.' >&2
 age -d -o "$tmp" "$wrapped"
 mv "$tmp" "$cache"
 trap - EXIT
