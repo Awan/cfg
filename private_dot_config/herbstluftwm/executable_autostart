@@ -95,6 +95,9 @@ for tag in 1 2 3 4 5 6 7 8 9; do
   hc keybind "Mod4-Shift-$tag" move_index "$index"
 done
 
+hc keybind Mod4-0 use_index 9
+hc keybind Mod4-Shift-0 move_index 9
+
 hc mousebind Mod4-Button1 move
 hc mousebind Mod4-Button2 zoom
 hc mousebind Mod4-Button3 resize
