@@ -19,7 +19,7 @@ hc set window_gap 4
 hc set frame_padding 2
 hc set smart_frame_surroundings hide_gaps
 hc set smart_window_surroundings on
-hc set focus_follows_mouse false
+hc set focus_follows_mouse true
 hc set swap_monitors_to_get_tag true
 hc set default_frame_layout horizontal
 
