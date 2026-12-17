@@ -58,7 +58,7 @@ chezmoi:
 secret-scan:
   stage: test
   image:
-    name: ghcr.io/trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
+    name: ghcr.io/trufflesecurity/trufflehog@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332
     entrypoint: [""]
   variables:
     GIT_DEPTH: "0"
