@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# mbsync AppArmor local override hash: {{ include "system/apparmor/local/mbsync" | sha256sum }}
+mbsync_local="{{ joinPath .chezmoi.sourceDir "system/apparmor/local/mbsync" }}"
+
+doas install -D -m 0644 "$mbsync_local" /etc/apparmor.d/local/mbsync
+doas apparmor_parser -r /etc/apparmor.d/mbsync

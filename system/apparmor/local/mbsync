@@ -1,0 +1,2 @@
+owner @{HOME}/.local/share/email/x1c/ rw,
+owner @{HOME}/.local/share/email/x1c/** rwk,
