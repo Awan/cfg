@@ -157,3 +157,7 @@ yyjson
 json
 htop
 htoprc
+AppArmor
+Maildir
+mbsync
+apparmor
